@@ -1,26 +1,21 @@
-import matplotlib.pyplot as plt
-from cv_vla.curriculum.scheduler import CurriculumScheduler
 import numpy as np
-scheduler = CurriculumScheduler(total_epochs=args.total_epochs)
 
-for epoch in [0,10,20,30,40,50]:
+from cv_vla.curriculum.scheduler import CurriculumScheduler
 
-    progress = scheduler.progress(epoch)
 
-    timesteps = np.arange(5,51)
+def test_scheduler_progress_and_magnitude() -> None:
+    scheduler = CurriculumScheduler(total_epochs=50, initial_mag=0.1, final_mag=0.4, schedule="linear")
 
-    x = np.linspace(0,1,len(timesteps))
+    assert scheduler.progress(0) == 0.0
+    assert scheduler.progress(50) == 1.0
+    assert np.isclose(scheduler.get_avg_mag(0), 0.1)
+    assert np.isclose(scheduler.get_avg_mag(50), 0.4)
 
-    early_bias = np.exp(-5*x)
 
-    uniform = np.ones(len(timesteps))
+def test_scheduler_sampling_weights_are_normalized() -> None:
+    scheduler = CurriculumScheduler(total_epochs=50, initial_mag=0.1, final_mag=0.4, schedule="linear")
+    timesteps, weights = scheduler.get_sampling_weights(epoch=0, t_min=5, t_max=20)
 
-    weights = (1-progress)*early_bias + progress*uniform
-    weights /= weights.sum()
-
-    plt.figure()
-    plt.plot(timesteps, weights)
-    plt.title(f"Epoch {epoch}")
-    plt.xlabel("Perturbation timestep")
-    plt.ylabel("Probability")
-    plt.show()
+    assert len(timesteps) == len(weights)
+    assert np.isclose(weights.sum(), 1.0)
+    assert np.all(weights >= 0.0)

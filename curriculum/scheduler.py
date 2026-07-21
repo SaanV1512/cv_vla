@@ -1,14 +1,15 @@
-"""
-Curriculum Scheduler
+"""Curriculum scheduling logic for perturbation magnitude and timestep selection."""
 
-Controls:
-1. Perturbation magnitude
-2. Probability of sampling perturbation timestep
-
-Everything else in the pipeline should query this scheduler.
-"""
+from __future__ import annotations
 
 import numpy as np
+
+from cv_vla.curriculum.distributions import (
+    cosine_progress,
+    linear_progress,
+    sample_curriculum_distribution,
+    sample_curriculum_timestep,
+)
 
 
 class CurriculumScheduler:
@@ -24,74 +25,31 @@ class CurriculumScheduler:
         self.final_mag = final_mag
         self.schedule = schedule
 
-    def progress(self, epoch: int):
-        """Return normalized training progress in [0,1]."""
-        return min(max(epoch / self.total_epochs, 0.0), 1.0)
+    def progress(self, epoch: int) -> float:
+        """Return normalized training progress in [0, 1]."""
+        if self.schedule == "cosine":
+            return cosine_progress(epoch, self.total_epochs)
+        return linear_progress(epoch, self.total_epochs)
 
-    # Magnitude Curriculum
-
-    def get_avg_mag(self, epoch: int):
-
+    def get_avg_mag(self, epoch: int) -> float:
+        """Return the average perturbation magnitude for the requested epoch."""
         p = self.progress(epoch)
+        if self.schedule == "cosine":
+            return self.initial_mag + p * (self.final_mag - self.initial_mag)
+        return self.initial_mag + p * (self.final_mag - self.initial_mag)
 
-        if self.schedule == "linear":
-            return self.initial_mag + p * (
-                self.final_mag - self.initial_mag
-            )
-
-        elif self.schedule == "cosine":
-            weight = 0.5 * (1 - np.cos(np.pi * p))
-            return self.initial_mag + weight * (
-                self.final_mag - self.initial_mag
-            )
-
-        else:
-            raise ValueError("Unknown schedule")
-
-    # Probability Curriculum
-
-    def sample_timestep(
-        self,
-        epoch: int,
-        t_min: int,
-        t_max: int,
-    ):
-        """
-        Sample timestep according to a curriculum.
-
-        Early epochs:
-            mostly early timesteps
-
-        Later epochs:
-            almost uniform
-        """
-
-        timesteps = np.arange(t_min, t_max + 1)
-
-        p = self.progress(epoch)
-
-        n = len(timesteps)
-
-        # linearly decreasing weights
-        x = np.linspace(0, 1, n)
-        early_bias = np.exp(-5 * x)  # exponential decay
-        # uniform weights
-        uniform = np.ones(n)
-
-        # interpolate
-        weights = (1 - p) * early_bias + p * uniform
-
-        weights = weights / weights.sum()
-
-        return np.random.choice(
-            timesteps,
-            p=weights,
+    def sample_timestep(self, epoch: int, t_min: int, t_max: int) -> int:
+        """Sample a timestep according to the curriculum distribution."""
+        return sample_curriculum_timestep(
+            epoch=epoch,
+            t_min=t_min,
+            t_max=t_max,
+            total_epochs=self.total_epochs,
+            schedule=self.schedule,
+            rng=np.random,
         )
 
-    #########################################################
-
-    def get_curriculum_state(self, epoch):
-
+    def get_curriculum_state(self, epoch: int) -> dict:
         return {
             "epoch": epoch,
             "progress": self.progress(epoch),

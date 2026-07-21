@@ -6,31 +6,58 @@ spawns headless MuJoCo environments across available CPU cores to
 inject structured physical noise, forcing out-of-distribution 
 recovery behavior.
 """
+import glob
+import json
+import multiprocessing as mp
 import os
 import sys
-import glob
-import h5py
-import json
-import numpy as np
-import multiprocessing as mp
-from pathlib import Path
 import traceback
-import copy
+from pathlib import Path
+
+import h5py
+import numpy as np
 import robosuite.utils.transform_utils as T
+
+from cv_vla.augmentation.utils import (
+    build_perturbation_vector,
+    perturbation_to_action,
+    set_reproducible_seed,
+)
 from cv_vla.curriculum.scheduler import CurriculumScheduler
 
-LIBERO_REPO = Path(__file__).resolve().parent.parent / "third_party" / "LIBERO"
-if str(LIBERO_REPO) not in sys.path:
-    sys.path.insert(0, str(LIBERO_REPO))
+ROOT = Path(__file__).resolve().parents[2]
+LIBERO_ROOT = ROOT / "external" / "LIBERO"
 
-import libero.libero.envs
-from robosuite import make
+sys.path.insert(0, str(LIBERO_ROOT))
+
+try:
+    import libero.libero.envs  # noqa: F401
+except ImportError:  # pragma: no cover - optional dependency for static review
+    libero = None
+
+try:
+    from robosuite import make
+except ImportError:  # pragma: no cover - optional dependency for static review
+    make = None
+
+
+def resolve_bddl_path(dataset_type: str, task_name: str) -> str:
+    """Resolve a LIBERO BDDL file path across common repository layouts."""
+    candidates = [
+        LIBERO_ROOT / "libero" / "libero" / "bddl_files" / dataset_type / f"{task_name}.bddl",
+        LIBERO_ROOT / "libero" / "bddl_files" / dataset_type / f"{task_name}.bddl",
+        LIBERO_ROOT / "bddl_files" / dataset_type / f"{task_name}.bddl",
+    ]
+    for candidate in candidates:
+        if candidate.exists():
+            return str(candidate)
+    return str(candidates[0])
 
 def process_task(task_file, output_dir, num_augmentations=5,epoch=0,total_epochs=50):
     try:
         task_name = Path(task_file).stem.replace("_demo", "")
         dataset_type = Path(task_file).parent.name
-        bddl_path = str(LIBERO_REPO / "libero" / "libero" / "bddl_files" / dataset_type / f"{task_name}.bddl")
+        bddl_path = resolve_bddl_path(dataset_type, task_name)
         
         out_file = Path(output_dir) / Path(task_file).name
         print(f"Processing {task_name} -> {out_file}")
@@ -41,23 +68,29 @@ def process_task(task_file, output_dir, num_augmentations=5,epoch=0,total_epochs
             
             env_name = env_args.get("env_name", "Libero_Tabletop_Manipulation")
             
-            env_kwargs = env_args.get("env_kwargs", {})
+            env_kwargs = dict(env_args.get("env_kwargs", {}))
             env_kwargs["has_renderer"] = False
             env_kwargs["has_offscreen_renderer"] = True
             env_kwargs["use_camera_obs"] = True
-            if "bddl_file_name" in env_kwargs:
-                env_kwargs.pop("bddl_file_name")
-            if "env_name" in env_kwargs:
-                env_kwargs.pop("env_name")
-                
+            env_kwargs.pop("bddl_file_name", None)
+            env_kwargs.pop("env_name", None)
+
+            if make is None:
+                raise ImportError("robosuite is required to generate curriculum datasets")
+
             env = make(
                 env_name=env_name,
                 bddl_file_name=bddl_path,
-                **env_kwargs
+                **env_kwargs,
             )
             
-            scheduler = CurriculumScheduler(total_epochs=total_epochs, initial_mag=0.1, final_mag=0.678342,)
-            avg_mag = scheduler.get_avg_mag(epoch)
+            scheduler = CurriculumScheduler(total_epochs=total_epochs, initial_mag=0.1, final_mag=0.678342)
+            set_reproducible_seed(0)
+            curriculum_state = scheduler.get_curriculum_state(epoch)
+            avg_mag = float(curriculum_state["avg_mag"])
+            print("=" * 50)
+            print(f"Curriculum Epoch : {epoch}")
+            print(f"Average Magnitude: {avg_mag:.4f}")
             success_count = 0
             
             with h5py.File(out_file, 'w') as f_out:
@@ -91,17 +124,15 @@ def process_task(task_file, output_dir, num_augmentations=5,epoch=0,total_epochs
                             t = 5
                         else:
                             t = scheduler.sample_timestep(epoch, 5, t_thresh)
+                            print(f"Sampled timestep : {t}/{t_thresh}")
                             
                         env.reset()
                         env.sim.set_state_from_flattened(orig_states[t])
                         env.sim.forward()
                         
-                        orig_gripper = orig_actions[t][6]
-                        random_dir = np.random.randn(6)
-                        random_dir = random_dir / np.linalg.norm(random_dir)
-                        noise_6d = random_dir * avg_mag
-                        noise_7d = np.append(noise_6d, orig_gripper)
-                        noise_8d = np.concatenate([noise_7d[:6], [noise_7d[6], noise_7d[6]]])
+                        orig_gripper = float(orig_actions[t][6])
+                        noise_6d = build_perturbation_vector(avg_mag, dim=6, max_mag=avg_mag)
+                        noise_7d = perturbation_to_action(noise_6d, gripper_value=orig_gripper, action_dim=7)
                         
                         # Apply noise to get the noisy observation
                         obs_dict, reward, done, info = env.step(noise_7d)

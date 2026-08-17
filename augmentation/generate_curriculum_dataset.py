@@ -13,17 +13,19 @@ import os
 import sys
 import traceback
 from pathlib import Path
+import imageio.v2 as imageio
+import cv2
 
 import h5py
 import numpy as np
 import robosuite.utils.transform_utils as T
 
-from cv_vla.augmentation.utils import (
+from augmentation.utils import (
     build_perturbation_vector,
     perturbation_to_action,
     set_reproducible_seed,
 )
-from cv_vla.curriculum.scheduler import CurriculumScheduler
+from curriculum.scheduler import CurriculumScheduler
 
 ROOT = Path(__file__).resolve().parents[2]
 LIBERO_ROOT = ROOT / "external" / "LIBERO"
@@ -40,7 +42,19 @@ try:
 except ImportError:  # pragma: no cover - optional dependency for static review
     make = None
 
-
+def add_text(frame, text, color=(255, 0, 0)):
+    frame = frame.copy()
+    cv2.putText(
+        frame,
+        text,
+        (20, 40),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        1.0,
+        color,
+        2,
+        cv2.LINE_AA,
+    )
+    return frame
 def resolve_bddl_path(dataset_type: str, task_name: str) -> str:
     """Resolve a LIBERO BDDL file path across common repository layouts."""
     candidates = [
@@ -71,6 +85,7 @@ def process_task(task_file, output_dir, num_augmentations=5,epoch=0,total_epochs
             env_kwargs = dict(env_args.get("env_kwargs", {}))
             env_kwargs["has_renderer"] = False
             env_kwargs["has_offscreen_renderer"] = True
+            env_kwargs["camera_names"] = ["agentview"]
             env_kwargs["use_camera_obs"] = True
             env_kwargs.pop("bddl_file_name", None)
             env_kwargs.pop("env_name", None)
@@ -127,15 +142,46 @@ def process_task(task_file, output_dir, num_augmentations=5,epoch=0,total_epochs
                             print(f"Sampled timestep : {t}/{t_thresh}")
                             
                         env.reset()
-                        env.sim.set_state_from_flattened(orig_states[t])
+                        env.sim.set_state_from_flattened(orig_states[0])
                         env.sim.forward()
+                        frames = []
+                        for step in range(t):
+                            env.step(orig_actions[step])
+
+                            frame = env.sim.render(
+                                width=640,
+                                height=480,
+                                camera_name="agentview",
+                            )
+                            frames.append(np.flip(frame, axis=0))
+
+                        # try:
+                        #     frame = env.sim.render(
+                        #         width=640,
+                        #         height=480,
+                        #         camera_name="agentview",
+                        #     )
+                        #     frames.append(np.flip(frame, axis=0))
+                        # except Exception as e:
+                        #     print("Render failed:", e)
                         
                         orig_gripper = float(orig_actions[t][6])
                         noise_6d = build_perturbation_vector(avg_mag, dim=6, max_mag=avg_mag)
                         noise_7d = perturbation_to_action(noise_6d, gripper_value=orig_gripper, action_dim=7)
                         
                         # Apply noise to get the noisy observation
-                        obs_dict, reward, done, info = env.step(noise_7d)
+                        small_noise = noise_7d/5.0
+                        for _ in range(20):
+                            obs_dict, reward, done, info = env.step(small_noise)
+
+                            frame = env.sim.render(
+                                width=640,
+                                height=480,
+                                camera_name="agentview",
+                            )
+                            frame = np.flip(frame, axis=0)
+                            frame = add_text(frame, f"PERTURBATION (mag = {avg_mag:.2f})", color=(255, 0, 0))
+                            frames.append(frame)
                         
                         noisy_state = env.sim.get_state().flatten()
                         noisy_action = noise_7d
@@ -143,7 +189,7 @@ def process_task(task_file, output_dir, num_augmentations=5,epoch=0,total_epochs
                         # Extract the required observation fields from the noisy step
                         # Note: Robosuite camera names use '_image' instead of '_rgb'
                         agentview_img = obs_dict["agentview_image"]
-                        eye_in_hand_img = obs_dict["robot0_eye_in_hand_image"]
+                        eye_in_hand_img = obs_dict["agentview_image"]  # Assuming eye_in_hand is also agentview for this example
                         
                         # Apply 180-degree rotation (flip both axes) to make frames right-side up
                         agentview_img = np.flip(agentview_img, axis=(0, 1))
@@ -153,7 +199,44 @@ def process_task(task_file, output_dir, num_augmentations=5,epoch=0,total_epochs
                         
                         # We apply the inverse recovery only to advance physics (even though we will directly stitch)
                         inverse_7d = np.append(-noise_6d, orig_gripper)
-                        env.step(inverse_7d)
+                        small_inverse = inverse_7d / 5.0
+                        for _ in range(20):
+                            recovery_obs, reward, done, info = env.step(small_inverse)
+
+                            frame = env.sim.render(
+                                width=640,
+                                height=480,
+                                camera_name="agentview",
+                            )
+                            frame = np.flip(frame, axis=0)
+                            frame = add_text(frame, f"RECOVERY (mag = {avg_mag:.2f})", color=(0, 255, 0))
+                            frames.append(frame)
+                        # for _ in range(20):
+                        #     frames.append(np.flip(frame, axis=0))
+                        video_path = (
+                            Path(output_dir)
+                            / f"{task_name}_epoch_{epoch}_demo_{demo_key}_aug_{new_demo_idx}.mp4"
+                        )
+
+                        for step in range(t, len(orig_actions)):
+                            env.step(orig_actions[step])
+                            frame = env.sim.render(
+                                height=480,
+                                width=640,
+                                camera_name="agentview",
+                            )
+                            frames.append(np.flip(frame, axis=0))
+
+                        last_frame = frames[-1]
+
+                        for _ in range(20):
+                            frames.append(last_frame)
+
+                        imageio.mimsave(
+                            video_path,
+                            frames,
+                            fps=20,
+                        )
                         
                         # STITCHING LOGIC
                         # 1. Stitch Actions & States
@@ -221,7 +304,7 @@ def process_task(task_file, output_dir, num_augmentations=5,epoch=0,total_epochs
 def main():
     import argparse
     parser = argparse.ArgumentParser()
-    default_base = str(Path(__file__).resolve().parent.parent.parent)
+    default_base = str(Path(__file__).resolve().parent.parent)
     parser.add_argument("--target_dir", type=str, default=f"{default_base}/data/LIBERO-datasets/libero_goal")
     parser.add_argument("--output_dir", type=str, default=f"{default_base}/data/LIBERO-datasets-augmented/libero_goal")
     parser.add_argument("--num_augmentations", type=int, default=2)

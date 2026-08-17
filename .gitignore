@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# External repositories
+lerobot/
+
+# Miniforge / Conda installers
+Miniforge*.sh
+miniforge*.sh
+
+# Generated data
+data/
+results/
+
+# Generated visualization/output files
+*.mp4
+*.avi
+*.mov
+
+# OS/editor files
+.DS_Store
+.vscode/
+.idea/

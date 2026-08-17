@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from cv_vla.curriculum.distributions import (
+from curriculum.distributions import (
     cosine_progress,
     linear_progress,
     sample_curriculum_distribution,

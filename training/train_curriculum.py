@@ -98,11 +98,6 @@ def train_with_curriculum(
         avg_mag = float(curriculum_state["avg_mag"])
         progress = float(curriculum_state["progress"])
 
-        if config.enable_curriculum:
-            timestep = scheduler.sample_timestep(epoch, config.t_min, config.t_max)
-        else:
-            timestep = None
-
         if train_fn is None:
             loss = _default_train_epoch(model, optimizer, criterion, data_loader, device)
         else:
@@ -115,7 +110,7 @@ def train_with_curriculum(
             "avg_mag": avg_mag,
             "loss": loss,
             "learning_rate": learning_rate,
-            "timestep": timestep,
+            "timestep": None,
         }
         history.append(record)
 

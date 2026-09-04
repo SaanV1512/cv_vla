@@ -18,8 +18,6 @@ class CurriculumConfig:
     initial_mag: float = 0.1
     final_mag: float = 0.678342
     schedule: str = "linear"
-    t_min: int = 5
-    t_max: int = 50
     num_augmentations: int = 2
     random_seed: int = 0
     enable_curriculum: bool = True

@@ -19,42 +19,53 @@ import numpy as np
 
 
 def find_hard_boundaries(gripper_actions: np.ndarray) -> np.ndarray:
-    """Detect hard temporal boundaries from the observed gripper signal.
-
-    We do not assume the gripper is encoded as +/-1. Any change between consecutive
-    gripper values is treated as a candidate hard boundary.
-    """
+    """ Find only the first gripper transition."""
     gripper = np.asarray(gripper_actions, dtype=np.float64).reshape(-1)
     if gripper.size < 2:
         return np.array([], dtype=np.int64)
 
-    boundaries = np.nonzero(gripper[1:] != gripper[:-1])[0] + 1
-    return boundaries.astype(np.int64, copy=False)
+    #boundaries = np.nonzero(gripper[1:] != gripper[:-1])[0] + 1
+    changes = np.nonzero(gripper[1:] != gripper[:-1])[0] + 1
+    if changes.size == 0:
+        return np.array([], dtype=np.int64)
+
+    #return boundaries.astype(np.int64, copy=False)
+    return np.array([changes[0]], dtype=np.int64)  # Only the first transition
 
 
-def compute_future_distance(num_timesteps: int, hard_boundaries: Iterable[int]) -> np.ndarray:
-    """Compute D(t) for every timestep using the next hard boundary in the future.
+def compute_future_distance(
+    num_timesteps: int,
+    hard_boundaries: Iterable[int],
+) -> np.ndarray:
+    """Compute distance to the first grasp boundary.
 
-    D(t) is the number of timesteps from t to the next hard boundary in the future.
-    If no future hard boundary exists, the end-of-trajectory index is used as the
-    fallback boundary so the final timesteps decay to zero gracefully.
+    D(t) is the number of timesteps from t to the first gripper transition.
+    Timesteps at or after the first grasp boundary are invalid and receive -1.
+    If no grasp boundary exists, all timesteps are invalid.
     """
     num_timesteps = int(num_timesteps)
-    D = np.zeros(num_timesteps, dtype=np.int64)
+
     if num_timesteps <= 0:
-        return D
+        return np.zeros(0, dtype=np.int64)
 
-    boundaries = np.asarray(list(hard_boundaries), dtype=np.int64).reshape(-1)
+    boundaries = np.asarray(
+        list(hard_boundaries),
+        dtype=np.int64,
+    ).reshape(-1)
+
+    D = np.full(num_timesteps, -1, dtype=np.int64)
+
     if boundaries.size == 0:
-        D[:] = np.arange(num_timesteps - 1, -1, -1, dtype=np.int64)
         return D
 
-    for t in range(num_timesteps):
-        future_boundaries = boundaries[boundaries > t]
-        if future_boundaries.size == 0:
-            D[t] = (num_timesteps - 1) - t
-        else:
-            D[t] = int(future_boundaries[0] - t)
+    first_boundary = int(boundaries[0])
+
+    if first_boundary <= 0:
+        return D
+
+    valid_timesteps = np.arange(first_boundary, dtype=np.int64)
+
+    D[:first_boundary] = first_boundary - valid_timesteps
 
     return D
 
@@ -118,6 +129,7 @@ def save_task_preprocessing(task_name: str, demo_data: Dict[str, Dict[str, np.nd
       - <demo_name>_hard_boundaries
       - <demo_name>_D
       - <demo_name>_length
+      - <demo_name>_gripper_values
     """
     output_file = Path(output_path)
     output_file.parent.mkdir(parents=True, exist_ok=True)

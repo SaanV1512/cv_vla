@@ -21,11 +21,13 @@ def cosine_progress(epoch: int, total_epochs: int) -> float:
 
 
 def early_bias_distribution(num_samples: int) -> np.ndarray:
-    """Create exponentially decaying early-bias probabilities."""
+    """Create probabilities biased toward later timesteps."""
     if num_samples <= 0:
         return np.array([], dtype=np.float64)
+
     x = np.linspace(0.0, 1.0, num_samples)
-    return np.exp(-5.0 * x)
+
+    return np.exp(5.0 * x)
 
 
 def uniform_distribution(num_samples: int) -> np.ndarray:
